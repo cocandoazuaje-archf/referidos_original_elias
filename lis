@@ -1,0 +1,5 @@
+#git ini
+#git add .
+git remote add origin git@github.com:cocandoazuaje-archf/referidos_original_elias.git
+git branch -M main
+git push -u origin main
