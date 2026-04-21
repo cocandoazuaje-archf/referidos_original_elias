@@ -1,0 +1,139 @@
+definitions:
+  steps:
+    - step: &generacionDeRelease
+        name: "generacion de release"
+        oidc: true
+        image:
+          name: 250412402401.dkr.ecr.us-east-1.amazonaws.com/ubuntu-sql-server
+          aws:
+            oidc-role: arn:aws:iam::250412402401:role/BitBucketOpenIDConnect
+        runs-on:
+          - "aws"
+          - "self.hosted"
+          - "linux"
+        script:
+          - git config --global --add safe.directory /opt/atlassian/pipelines/agent/build
+          - python3 ${CICD_REPO_NAME}/legacy/common/environment_variables.py --shared_secret ${SHARED_SECRET} --branch $BITBUCKET_BRANCH --sts_role $STS_ROLE --security_role $SECURITY_ROLE --assume
+          - source source_vars.sh
+          - python3 ${CICD_REPO_NAME}/legacy/common/parse_jira_name.py -jt  $JIRA_TOKEN -b $BITBUCKET_BRANCH --commit $BITBUCKET_COMMIT
+          - source jira_ticket.sh
+          - python3 ${CICD_REPO_NAME}/legacy/common/_git.py --branch $BITBUCKET_BRANCH --ticket $JIRA_NAME --commit $BITBUCKET_COMMIT --user $usuario_git --secret $usuario_git_secret
+
+    - step: &exportarRepositorioBase
+        name: "Exportar repositorio base"
+        oidc: true
+        image:
+          name: 250412402401.dkr.ecr.us-east-1.amazonaws.com/ubuntu-sql-server
+          aws:
+            oidc-role: arn:aws:iam::250412402401:role/BitBucketOpenIDConnect
+        runs-on:
+          - "aws"
+          - "self.hosted"
+          - "linux"
+        script:
+          - echo $client_secret_1
+          - echo $(aws sts get-caller-identity)
+          # Assume intermediate role
+          - export $(printf "AWS_ACCESS_KEY_ID=%s AWS_SECRET_ACCESS_KEY=%s AWS_SESSION_TOKEN=%s" $(aws sts assume-role --role-arn $STS_ROLE --role-session-name STSBASE --query "Credentials.[AccessKeyId,SecretAccessKey,SessionToken]" --output text))
+          - echo $(aws sts get-caller-identity)
+          # Assume security role to retrieve secrets
+          - export $(printf "AWS_ACCESS_KEY_ID=%s AWS_SECRET_ACCESS_KEY=%s AWS_SESSION_TOKEN=%s" $(aws sts assume-role --role-arn $SECURITY_ROLE --role-session-name SECURITYACCOUNT --query "Credentials.[AccessKeyId,SecretAccessKey,SessionToken]" --output text))
+          - echo $(aws sts get-caller-identity)
+          # Fetch SSH key from SM
+          - aws secretsmanager get-secret-value --region ${REGION} --secret-id ${SSH_SECRET} --query SecretBinary --output text | base64 --decode > ~/.ssh/id_rsa
+          - chmod 400 ~/.ssh/id_rsa
+          - eval $(ssh-agent -s)
+          - ssh-add ~/.ssh/id_rsa
+          # Clone cicd repo at branch develop
+          - git clone ${CICD_REPO_URL} -b ${CICD_REPO_BRANCH} || echo "Error clonning repository ${CICD_REPO_BRANCH}" | exit 1.
+          - ls -al
+
+        artifacts:
+          - cicd/**
+          - source_vars.sh 
+          
+
+    - step: &compilation
+        name: "Compilacion fuente"
+        oidc: true
+        image:
+          name: 250412402401.dkr.ecr.us-east-1.amazonaws.com/consorcio-awscli-mvn3.9-java17:v1
+          aws:
+            oidc-role: arn:aws:iam::250412402401:role/BitBucketOpenIDConnect
+        runs-on:
+          - 'aws'
+          - 'self.hosted'
+          - 'linux'
+        artifacts:
+          - 'target_compilation/**'
+        script:
+          - echo $(aws sts get-caller-identity)
+          # Assume intermediate role
+          - export $(printf "AWS_ACCESS_KEY_ID=%s AWS_SECRET_ACCESS_KEY=%s AWS_SESSION_TOKEN=%s" $(aws sts assume-role --role-arn $STS_ROLE --role-session-name STSBASE --query "Credentials.[AccessKeyId,SecretAccessKey,SessionToken]" --output text))
+          - echo $(aws sts get-caller-identity)
+          # Assume security role to retrieve secrets
+          - export $(printf "AWS_ACCESS_KEY_ID=%s AWS_SECRET_ACCESS_KEY=%s AWS_SESSION_TOKEN=%s" $(aws sts assume-role --role-arn $SECURITY_ROLE --role-session-name SECURITYACCOUNT --query "Credentials.[AccessKeyId,SecretAccessKey,SessionToken]" --output text))
+          - echo $(aws sts get-caller-identity)
+          # Fetch SSH key from SM
+          - aws secretsmanager get-secret-value --region ${REGION} --secret-id ${SSH_SECRET} --query SecretBinary --output text | base64 -d > ~/.ssh/id_rsa
+          - chmod 400 ~/.ssh/id_rsa
+          - eval $(ssh-agent -s)
+          - ssh-add ~/.ssh/id_rsa
+          # Clone cicd repo at branch develop
+          - git clone ${CICD_REPO_URL} -b ${CICD_REPO_BRANCH} || echo "Error clonning repository ${CICD_REPO_BRANCH}" | exit 1.
+          - git config --global --add safe.directory /opt/atlassian/pipelines/agent/build   
+          # Move back to base ec2 role
+          - unset AWS_ACCESS_KEY_ID
+          - unset AWS_SECRET_ACCESS_KEY
+          - unset AWS_SESSION_TOKEN  
+          - ls -lt && pwd
+          - ls -lt /opt/atlassian/pipelines/agent/build
+          - python3 ${CICD_REPO_NAME}/legacy/java/maven/main_execution.py
+          - ls -lt target_compilation/
+             
+    - step: &sonarqubeAnalisis
+        name: "Análisis Sonarqube"
+        oidc: true
+        image:
+          name: 250412402401.dkr.ecr.us-east-1.amazonaws.com/ubuntu-sql-server
+          aws:
+            oidc-role: arn:aws:iam::250412402401:role/BitBucketOpenIDConnect
+        runs-on:
+          - 'aws'
+          - 'self.hosted'
+          - 'linux'
+        script:
+          - export $(printf "AWS_ACCESS_KEY_ID=%s AWS_SECRET_ACCESS_KEY=%s AWS_SESSION_TOKEN=%s" $(aws sts assume-role --role-arn $STS_ROLE --role-session-name STSBASE --query "Credentials.[AccessKeyId,SecretAccessKey,SessionToken]" --output text))
+          - echo $(aws sts get-caller-identity)
+          - python3 ${CICD_REPO_NAME}/legacy/common/sonar.py --sql_type ${TECHNOLOGY} --sts_role ${STS_ROLE} --security_role ${SECURITY_ROLE} --repo_slug ${BITBUCKET_REPO_SLUG} --pr_destination_branch ${BITBUCKET_PR_DESTINATION_BRANCH} --pull_request_id ${BITBUCKET_PR_ID} --branch ${BITBUCKET_BRANCH} --working_dir $PWD              
+
+pipelines:
+  branches:                       
+    release/stable:
+        - step: 
+            <<: *compilation
+    master:
+        - step: 
+            <<: *compilation
+  pull-requests:
+    feature/**:
+        - step:
+            <<: *exportarRepositorioBase        
+        - step:
+            <<: *sonarqubeAnalisis
+    release/**:
+        - step:
+            <<: *exportarRepositorioBase  
+        - step:
+            <<: *sonarqubeAnalisis            
+    hotfix/**:
+        - step:
+            <<: *exportarRepositorioBase  
+        - step:
+            <<: *sonarqubeAnalisis
+    bugfix/**:
+        - step:
+            <<: *exportarRepositorioBase  
+        - step:
+            <<: *sonarqubeAnalisis     
+                  

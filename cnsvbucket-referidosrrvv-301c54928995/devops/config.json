@@ -1,0 +1,13 @@
+{
+    "steps": {
+        "keycloak_replace_values": {
+            "description": "corresponds to the replacement of variables in the indicated files",
+            "args": {
+                "files": [
+                    "/referidosrrvv/src/main/webapp/keycloak.json"
+                ],
+                "upload": false
+            }
+        }
+    }
+}
